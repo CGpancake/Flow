@@ -173,6 +173,8 @@ type LastWorkJob = {
 };
 
 const PER_TASK_OUTPUT_CAP = 2_000;
+// Child streams publish once per token; coalesce widget redraws to human speed.
+const EMIT_INTERVAL_MS = 150;
 
 // Fixed model for all children, independent of the parent session.
 // Falls back to ctx.model if DeepSeek auth is unavailable.
@@ -1438,7 +1440,7 @@ export default function leanFlow(pi: ExtensionAPI) {
 				return `${left}${statusRail(task)}`;
 			}).join("\n");
 		};
-		const emit = () => {
+		const emitNow = () => {
 			// The abort triggered by a reload/shutdown unwinds through emit; keep the dead instance
 			// off pi and ctx while the on-disk snapshot carries the resume point.
 			if (detached()) return;
@@ -1448,6 +1450,26 @@ export default function leanFlow(pi: ExtensionAPI) {
 			pi.events.emit("lean:chain", { kind: activeWorkJob ? "work" : "chain", details: snapshot });
 			publish?.({ content: [{ type: "text", text: plainSummary() }], details: snapshot });
 			syncPlanState(ctx, snapshot);
+		};
+		// Leading+trailing throttle: first change paints at once, a token burst only redraws
+		// every EMIT_INTERVAL_MS, and the last change is never lost.
+		let emitAt = 0;
+		let emitTimer: ReturnType<typeof setTimeout> | undefined;
+		const emit = () => {
+			const wait = EMIT_INTERVAL_MS - (Date.now() - emitAt);
+			if (wait <= 0) {
+				emitAt = Date.now();
+				emitNow();
+			} else if (!emitTimer) {
+				emitTimer = setTimeout(() => { emitTimer = undefined; emitAt = Date.now(); emitNow(); }, wait);
+			}
+		};
+		const flushEmit = () => {
+			if (!emitTimer) return;
+			clearTimeout(emitTimer);
+			emitTimer = undefined;
+			emitAt = Date.now();
+			emitNow();
 		};
 		emit();
 		const reloadQueuedTail = (ran: number): string | undefined => {
@@ -1631,7 +1653,9 @@ export default function leanFlow(pi: ExtensionAPI) {
 				while (i + batch.length < progress.length && progress[i + batch.length]!.parallel && progress[i + batch.length]!.status !== "done") batch.push(i + batch.length);
 			}
 			current = batch[0]!;
-			const tick = setInterval(emit, 80);
+			// Only the clock/spinner needs a heartbeat; the throttle keeps this from repainting
+			// between child events at terminal speed.
+			const tick = setInterval(emit, 250);
 			const stopTick = () => clearInterval(tick);
 			signal?.addEventListener("abort", stopTick, { once: true });
 			const results = await Promise.all(batch.map((index) => runTask(index))).finally(() => {
@@ -1660,6 +1684,8 @@ export default function leanFlow(pi: ExtensionAPI) {
 		await mkdir(join(cwd, CONFIG_DIR_NAME, "lean-flow", "runs", runId), { recursive: true });
 		await Promise.all(progress.map((task, i) => writeFile(join(cwd, taskFiles[i]!), task.output ?? "")));
 		await pruneRuns(cwd);
+		// Paint the final state before publish()/the tool result go away.
+		flushEmit();
 		return { content: [{ type: "text" as const, text: chainIndex(progress, taskFiles) }], details: details(), isError: cancelled || undefined, paused: paused || undefined };
 	};
 

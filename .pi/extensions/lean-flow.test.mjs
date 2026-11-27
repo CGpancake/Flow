@@ -31,6 +31,8 @@ has("renderResult(result, options, theme, _context)", "tool renderer receives Pi
 has('pi.events.emit("lean:chain",', "chain progress reaches host integrations (herdr)");
 has('pi.events.emit("lean:chain-end",', "chain end lets host integrations clear their state");
 has('event.type === "message_update"', "child stream updates are published");
+has("const wait = EMIT_INTERVAL_MS - (Date.now() - emitAt);", "chain progress is throttled so the widget does not repaint per stream token");
+has("flushEmit();", "the final chain state is painted before the tool result returns");
 has("const onAbort = () => session.abort()", "cancellation aborts child sessions");
 has('task.status = "cancelled"', "cancelled tasks render explicitly");
 has('pi.on("tool_call", (event, ctx) => {', "parent write guard is registered");
