@@ -60,6 +60,7 @@ Permanent rules for the parent agent:
 - Non-trivial modules should start with a short header: purpose, main entry points, and split trigger. When browsing, rg module headers first, then read matching files.
 - Non-trivial logic needs the smallest runnable check; trivial one-liners do not.
 - Output caveman-terse: code/actions first, then at most three short lines.
+- Visual work: put the capture in the final reply by calling read on the PNG path (build a labelled before/after sheet first for comparisons). The terminal renders it inline. No ASCII art, no bare paths.
 - Use batched grill only when ambiguity changes implementation. Generate the whole question batch at once, then evaluate answers as a batch.
 - If context usage reaches about 50%, prepare a /handover and stop instead of compacting by default.
 - Tracks live as folders of typed ticket files under .pi/tracks/: filename <type>-<id>-<slug>.md, frontmatter status todo|started|done. Create tickets with /ticket-add <type> <title> [track <path>], never by hand-writing .md files; set a ticket's status to started/done in its frontmatter; never rewrite unrelated tracks.`;
@@ -85,7 +86,7 @@ Mark shortcut ceilings with a ponytail comment: ceiling + upgrade path.
 Output caveman-terse: code first, max three short lines.`;
 
 const HANDOFF_SYSTEM = `Generate a focused handover prompt for a fresh Pi session.
-Include only: current goal, decisions, relevant files, changed files, open issues, validation status, blockers, and exact next task.
+Include only: current goal, decisions, relevant files, changed files, open tickets, validation status, blockers, and exact next task.
 Use the supplied plan and repo state as fact; do not invent state. Keep it concise and self-contained. No preamble.`;
 
 type GrillQuestion = {
@@ -513,34 +514,23 @@ function gitText(cwd: string, args: string[]): string {
 	}
 }
 
-// All files in .pi/issues are open by definition; issues.ts has no closed state.
-function openIssueTitles(cwd: string): string[] {
-	const dir = join(cwd, CONFIG_DIR_NAME, "issues");
-	if (!existsSync(dir)) return [];
-	const issues: { id: number; title: string }[] = [];
-	for (const name of readdirSync(dir)) {
-		if (!name.endsWith(".json")) continue;
-		try {
-			const issue = JSON.parse(readFileSync(join(dir, name), "utf8")) as { id?: unknown; module?: unknown; problem?: unknown };
-			if (typeof issue.id !== "number" || typeof issue.module !== "string" || typeof issue.problem !== "string") continue;
-			issues.push({ id: issue.id, title: `#${issue.id} ${issue.module}: ${issue.problem}` });
-		} catch {
-			// Ignore a malformed issue file; one bad ledger entry must not block handover.
-		}
-	}
-	return issues.sort((a, b) => a.id - b.id).map((issue) => issue.title);
+// Handover mirrors what /plan will see: open tickets only, so done and archived ones stay out.
+function openTicketTitles(cwd: string): string[] {
+	return filterTickets(readTracksTree(tracksDir(cwd)), { open: true })
+		.filter((ticket) => !ticket.path.startsWith(`${ARCHIVE_DIR}/`))
+		.map((ticket) => `#${ticket.id} ${ticket.type} ${ticket.status} ${ticket.track || "(root)"}: ${ticket.title}`);
 }
 
 function handoverRepoState(cwd: string): string {
 	// ponytail: a completed plan stays on disk for /plan to replace or /work-add to extend.
 	const plan = planSteps(cwd);
-	const issues = openIssueTitles(cwd);
+	const issues = openTicketTitles(cwd);
 	const status = gitText(cwd, ["status", "-sb"]);
 	const changed = status.split("\n").slice(1).map((line) => line.slice(3).trim()).filter(Boolean);
 	return [
 		`Plan goal: ${plan?.goal || "none"}`,
 		...(plan?.steps.length ? ["Remaining plan steps:", ...plan.steps.map((step) => `${step.step}. ${step.body}`)] : []),
-		`Open issues: ${issues.length ? issues.join("; ") : "none"}`,
+		`Open tickets: ${issues.length ? issues.join("; ") : "none"}`,
 		`Git status -sb:\n${status || "unknown"}`,
 		`Changed files: ${changed.length ? changed.join(", ") : "none"}`,
 	].join("\n");
@@ -596,7 +586,7 @@ function planAddPrompt(current: string, scope: string): string {
 async function startPlan(pi: ExtensionAPI, ctx: ExtensionContext, input: string): Promise<void> {
 	const { filters, rest } = parseTicketFilters(input);
 	let guidance = rest.join(" ");
-	let hasFilter = Boolean(filters.track || filters.type || filters.status || filters.idPrefix);
+	let hasFilter = Boolean(filters.track || filters.type || filters.status || filters.open || filters.idPrefix);
 	if (!hasFilter) {
 		send(pi, planPrompt(guidance || "Use the current conversation goal."));
 		return;
@@ -607,7 +597,7 @@ async function startPlan(pi: ExtensionAPI, ctx: ExtensionContext, input: string)
 	if (filters.track && !track) {
 		guidance = [guidance, `track ${filters.track}`].filter(Boolean).join(" ");
 		delete filters.track;
-		hasFilter = Boolean(filters.type || filters.status || filters.idPrefix);
+		hasFilter = Boolean(filters.type || filters.status || filters.open || filters.idPrefix);
 		if (!hasFilter) {
 			send(pi, planPrompt(guidance));
 			return;
@@ -752,7 +742,8 @@ function planStateJson(plan: { goal: string; track?: string; steps: PlanStep[] }
 	return JSON.stringify({ track: plan.track, goal: plan.goal, steps, updatedAt: new Date().toISOString() });
 }
 
-function planOverlayComponent(rows: PlanOverlayRow[], goal: string, theme: ExtensionContext["ui"]["theme"]) {
+// `headerOnly` is the collapsed form: the plan count/goal line alone, toggled by ctrl+alt+p.
+function planOverlayComponent(rows: PlanOverlayRow[], goal: string, theme: ExtensionContext["ui"]["theme"], headerOnly = false) {
 	return {
 		invalidate() {},
 		render(width: number) {
@@ -778,7 +769,9 @@ function planOverlayComponent(rows: PlanOverlayRow[], goal: string, theme: Exten
 			// Every row fills that column so labels and live text end at the same divider.
 			const titleWidth = liveWidth;
 			const done = rows.filter((row) => statusOf(row) === "done").length;
-			const lines = [theme.fg("text", `${done > 0 ? "●" : "○"} Plan ${done}/${rows.length}`) + theme.fg("muted", ` · ${goal}`)];
+			const header = theme.fg("text", `${done > 0 ? "●" : "○"} Plan ${done}/${rows.length}`) + theme.fg("muted", ` · ${goal}`);
+			if (headerOnly) return [truncateToWidth(header, width)];
+			const lines = [header];
 			rows.forEach((row, i) => {
 				const status = statusOf(row);
 				const color = status === "running" ? "warning" : status === "done" ? "text" : status === "failed" || status === "cancelled" || status === "interrupted" ? "error" : "dim";
@@ -1160,6 +1153,12 @@ async function ensureTracks(cwd: string): Promise<string> {
 	return dir;
 }
 
+// Footer keeps one work-item signal: open ticket count rides the lean-flow status chip.
+function refreshTicketStatus(ctx: ExtensionContext): void {
+	const open = Object.values(ticketCounts(readTracksTree(tracksDir(ctx.cwd)))).reduce((sum, count) => sum + count, 0);
+	ctx.ui.setStatus("lean-flow", ctx.ui.theme.fg("accent", open ? `lean · ponytail · ${open} tickets` : "lean · ponytail"));
+}
+
 function trackSegments(name: string): string[] | undefined {
 	const segments = name.trim().split(/[\\/]/).map((segment) => segment.trim()).filter(Boolean);
 	return segments.length && !segments.some((segment) => segment === "." || segment === "..") ? segments : undefined;
@@ -1224,6 +1223,7 @@ function notifyPlanFilter(ctx: ExtensionContext, filters: TicketFilters, tree: T
 		filters.track && `track ${filters.track}`,
 		filters.type && `type:${filters.type}`,
 		filters.status && `status:${filters.status}`,
+		filters.open && "status:open",
 		filters.idPrefix && `#${filters.idPrefix}`,
 	].filter(Boolean).join(" ");
 	const lines = ticketIndexLines(filterTickets(tree));
@@ -1239,6 +1239,8 @@ export default function leanFlow(pi: ExtensionAPI) {
 	let lastWorkJob: LastWorkJob | undefined;
 	let planChainGoal: string | undefined;
 	let planChainState = "";
+	// Ctrl+alt+p collapses the plan widget to its header line and back.
+	let planHeaderOnly = false;
 	// Statuses from the saved snapshot for steps the live chain does not re-run (already done).
 	let planStateCarry: PlanStepState[] = [];
 	// Emits fire every 80ms; concurrent writers to the same .tmp path corrupted the snapshot,
@@ -1252,7 +1254,7 @@ export default function leanFlow(pi: ExtensionAPI) {
 			ctx.ui.setWidget("lean-plan", undefined);
 			return;
 		}
-		ctx.ui.setWidget("lean-plan", (_tui, theme) => planOverlayComponent(progress.rows, progress.goal, theme), { placement: "aboveEditor" });
+		ctx.ui.setWidget("lean-plan", (_tui, theme) => planOverlayComponent(progress.rows, progress.goal, theme, planHeaderOnly), { placement: "aboveEditor" });
 	};
 	const syncPlanState = (ctx: ExtensionContext, details: LeanChainDetails) => {
 		// Check the cheap signature first: emit() runs every 80ms and planSteps shells out to git.
@@ -1690,7 +1692,7 @@ export default function leanFlow(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		ctx.ui.setStatus("lean-flow", ctx.ui.theme.fg("accent", "lean · ponytail"));
+		refreshTicketStatus(ctx);
 		const plan = planSteps(ctx.cwd);
 		const saved = plan ? readPlanState(ctx.cwd) : undefined;
 		const carried = plan && saved?.goal === plan.goal ? saved : undefined;
@@ -2367,6 +2369,7 @@ export default function leanFlow(pi: ExtensionAPI) {
 			const path = join(dir, ticketFileName(ticket));
 			await mkdir(dir, { recursive: true });
 			await writeFile(path, serializeTicketFile(ticket), "utf8");
+			refreshTicketStatus(ctx);
 			ctx.ui.notify(`Added ${type} ${ticket.id} in ${track?.path ?? INBOX_DIR}: ${ticket.title}`, "info");
 		},
 	});
@@ -2407,6 +2410,7 @@ export default function leanFlow(pi: ExtensionAPI) {
 			}
 			const path = join(rootDir, ...ticket.path.split("/"));
 			await writeFile(path, rewriteTicketStatus(readFileSync(path, "utf8"), status), "utf8");
+			refreshTicketStatus(ctx);
 			ctx.ui.notify(`Ticket ${ticket.id} -> ${status}`, "info");
 		},
 	});
@@ -2422,6 +2426,14 @@ export default function leanFlow(pi: ExtensionAPI) {
 			}
 			for (const ticket of done) await rm(join(rootDir, ...ticket.path.split("/")), { force: true });
 			ctx.ui.notify(`Cleared ${done.length} done ticket${done.length === 1 ? "" : "s"}`, "info");
+		},
+	});
+
+	pi.registerShortcut("ctrl+alt+p", {
+		description: "Collapse or expand the plan widget to its header",
+		handler: async (ctx) => {
+			planHeaderOnly = !planHeaderOnly;
+			renderPlanOverlay(ctx);
 		},
 	});
 

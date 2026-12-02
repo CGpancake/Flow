@@ -234,6 +234,7 @@ export type TrackNode = { name: string; path: string; children: TrackNode[]; iss
 const MIGRATED_STATUS: Record<TrackStatus, TicketStatus> = { pending: "todo", started: "started", completed: "done" };
 const MIGRATED_MARKER = ".migrated";
 const TICKET_FILE = /^(bug|feature|rnd)-([0-9a-f]{6})-(.*)\.md$/i;
+const TICKET_FILE_PREFIX = /^(?:bug|feature|rnd)-/i;
 
 function baseName(path: string): string {
 	return path.split(/[/\\]/).filter(Boolean).pop() ?? path;
@@ -333,6 +334,9 @@ function readTrackDir(dir: string, name: string, path: string): TrackNode {
 			node.issues.push(parseTicketFile(readFileSync(join(dir, entry.name), "utf8"), childPath));
 		}
 	}
+	// Order ignores the filename type prefix, so retyping a ticket never reshuffles listings or plans.
+	const tail = (ticket: Ticket) => baseName(ticket.path).replace(TICKET_FILE_PREFIX, "");
+	node.issues.sort((a, b) => tail(a).localeCompare(tail(b)));
 	return node;
 }
 
@@ -341,7 +345,7 @@ export function readTracksTree(root: string): TrackNode {
 	return readTrackDir(root, baseName(root), "");
 }
 
-export type TicketFilters = { track?: string; type?: TicketType; status?: TicketStatus; idPrefix?: string };
+export type TicketFilters = { track?: string; type?: TicketType; status?: TicketStatus; open?: boolean; idPrefix?: string };
 
 const TICKET_TYPES: TicketType[] = ["bug", "feature", "rnd"];
 const TICKET_STATUSES: TicketStatus[] = ["todo", "started", "done"];
@@ -362,6 +366,7 @@ export function parseTicketFilters(input: string): { filters: TicketFilters; res
 			if (key === "track") filters.track = value;
 			else if (key === "type" && TICKET_TYPES.includes(lower as TicketType)) filters.type = lower as TicketType;
 			else if (key === "status" && TICKET_STATUSES.includes(lower as TicketStatus)) filters.status = lower as TicketStatus;
+			else if (key === "status" && lower === "open") filters.open = true;
 			else {
 				rest.push(token);
 				continue;
@@ -375,6 +380,7 @@ export function parseTicketFilters(input: string): { filters: TicketFilters; res
 			if (key === "track") filters.track = value;
 			else if (key === "type" && TICKET_TYPES.includes(lower as TicketType)) filters.type = lower as TicketType;
 			else if (key === "status" && TICKET_STATUSES.includes(lower as TicketStatus)) filters.status = lower as TicketStatus;
+			else if (key === "status" && lower === "open") filters.open = true;
 			else {
 				rest.push(token);
 				continue;
@@ -396,19 +402,21 @@ function walkTickets(node: TrackNode, visit: (ticket: Ticket) => void): void {
 	for (const child of node.children) walkTickets(child, visit);
 }
 
-// Track is a prefix (`area` also matches `area/sub`); id is a prefix; all filters combine with AND.
+// Track is a prefix (`area` also matches `area/sub`); id is a comma-separated prefix list so a
+// multi-select can plan explicit tickets; all filters combine with AND.
 export function filterTickets(tree: TrackNode, filters: TicketFilters = {}): Ticket[] {
 	const track = filters.track?.replace(/^[/\\]+|[/\\]+$/g, "").toLowerCase();
 	const type = filters.type?.toLowerCase();
 	const status = filters.status?.toLowerCase();
-	const id = filters.idPrefix?.replace(/^#/, "").toLowerCase();
+	const ids = (filters.idPrefix ?? "").split(",").map((part) => part.trim().replace(/^#/, "").toLowerCase()).filter(Boolean);
 	const tickets: Ticket[] = [];
 	walkTickets(tree, (ticket) => {
 		const ticketTrackName = ticket.track.toLowerCase();
 		if (track && ticketTrackName !== track && !ticketTrackName.startsWith(`${track}/`)) return;
 		if (type && ticket.type.toLowerCase() !== type) return;
 		if (status && ticket.status.toLowerCase() !== status) return;
-		if (id && !ticket.id.toLowerCase().startsWith(id)) return;
+		if (filters.open && ticket.status === "done") return;
+		if (ids.length && !ids.some((prefix) => ticket.id.toLowerCase().startsWith(prefix))) return;
 		tickets.push(ticket);
 	});
 	return tickets;

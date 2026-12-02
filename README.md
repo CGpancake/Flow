@@ -8,7 +8,7 @@ Includes:
 - `/plan` and `save_plan`; `/plan-add` extends the current plan and `/plan-clear` erases it
 - `/work`, `/review`, and embedded worker/reviewer subagents via `lean_subagent_chain`
 - `/handover`
-- `/issue` and `record_issue` (stored in `cwd/.pi/issues`)
+- tickets under `cwd/.pi/tracks/` (`/ticket-add` and friends); the footer `lean · ponytail · N tickets` chip is their only status surface
 
 Project-local copy layout:
 
@@ -16,7 +16,6 @@ Project-local copy layout:
 lean-flow-plan.ts
 tests/lean-flow.plan.test.ts
 .pi/extensions/lean-flow.ts
-.pi/extensions/issues.ts
 .pi/extensions/herdr-lean.ts
 ```
 

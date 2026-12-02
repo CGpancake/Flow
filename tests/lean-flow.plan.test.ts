@@ -389,6 +389,7 @@ test("parseTicketFilters lifts only validated values and leaves the rest as guid
 	});
 	assert.deepEqual(parseTicketFilters("type:bug"), { filters: { type: "bug" }, rest: [] });
 	assert.deepEqual(parseTicketFilters("type:location status nearby"), { filters: {}, rest: ["type:location", "status", "nearby"] });
+	assert.deepEqual(parseTicketFilters("status:open"), { filters: { open: true }, rest: [] });
 });
 
 test("filterTickets combines track prefixes with type, status, and id prefixes", () => {
@@ -412,9 +413,11 @@ test("filterTickets combines track prefixes with type, status, and id prefixes",
 	assert.deepEqual(paths({ type: "bug" }), ["area/bug-bbb222-area.md"]);
 	assert.deepEqual(paths({ status: "todo" }), ["feature-aaa111-root.md", "area/sub/feature-ddd444-sub.md"]);
 	assert.deepEqual(paths({ idPrefix: "#ccc" }), ["area/rnd-ccc333-done.md"]);
+	assert.deepEqual(paths({ idPrefix: "#aaa,ccc" }), ["feature-aaa111-root.md", "area/rnd-ccc333-done.md"]);
 	assert.deepEqual(paths({ idPrefix: "ddd", track: "area/sub", type: "feature" }), ["area/sub/feature-ddd444-sub.md"]);
 	assert.deepEqual(paths({ track: "area", type: "rnd" }), ["area/rnd-ccc333-done.md"]);
 	assert.deepEqual(paths({ type: "bug", status: "todo" }), []);
+	assert.deepEqual(paths({ open: true }), ["feature-aaa111-root.md", "area/bug-bbb222-area.md", "area/sub/feature-ddd444-sub.md"]);
 
 	const all = filterTickets(tree);
 	assert.equal(ticketIndexLines(all, 2), "feature aaa111 todo (root) Root\nbug bbb222 started area Area bug\n…2 more");
